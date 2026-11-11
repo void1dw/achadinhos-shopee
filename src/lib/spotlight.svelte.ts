@@ -26,8 +26,9 @@ function initialSlots(list: ShowcaseProduct[]): Slot[] {
 export function createSpotlight(options: {
 	items: () => ShowcaseProduct[];
 	paused: () => boolean;
+	orbitPaused?: () => boolean;
 }) {
-	const { items, paused } = options;
+	const { items, paused, orbitPaused } = options;
 
 	let slots = $state<Slot[]>(initialSlots(items()));
 	let feed = $state<ShowcaseProduct[]>(items().slice(0, FEED_SIZE));
@@ -70,7 +71,7 @@ export function createSpotlight(options: {
 			return pool[Math.floor(Math.random() * pool.length)];
 		};
 		const swapOne = () => {
-			if (shown.length < 2) return;
+			if (shown.length < 2 || orbitPaused?.()) return;
 			const index = Math.floor(Math.random() * shown.length);
 			const others = shown.filter((_, i) => i !== index);
 			shown = shown.map((item, i) => (i === index ? pick([...others, item]) : item));

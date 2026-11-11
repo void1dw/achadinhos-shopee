@@ -19,7 +19,19 @@ import { handleShopeeCommissionProbe } from '../src/lib/server/shopee/commission
 import { handleShopeeItemLookup } from '../src/lib/server/shopee/item-lookup.ts';
 import { shopeeRevalidator } from '../src/lib/server/shopee/catalog-add.ts';
 import { createAdminSession } from '../src/lib/server/admin-auth.ts';
-import { getApiControlStats, getApiUsage } from '../src/lib/server/shopee/monitor-store.ts';
+
+async function getApiUsage(db: D1Database, now: Date) {
+	const hour = new Date(now.getTime() - 3_600_000).toISOString();
+	const day = new Date(now.getTime() - 86_400_000).toISOString();
+	const row = await db.prepare(`SELECT
+		(SELECT COUNT(*) FROM shopee_api_calls WHERE reserved_at > ?) +
+		(SELECT COALESCE(SUM(calls), 0) FROM shopee_api_usage WHERE occurred_at > ?) AS callsLastHour,
+		(SELECT COUNT(*) FROM shopee_api_calls WHERE outcome = 'rate_limited' AND reserved_at >= ?) +
+		(SELECT COUNT(*) FROM shopee_api_usage WHERE rate_limited = 1 AND occurred_at >= ?) AS rateLimitedLast24h`)
+		.bind(hour, hour, day, day).first<{ callsLastHour: number; rateLimitedLast24h: number }>();
+	assert.ok(row);
+	return row;
+}
 
 const credentials = { SHOPEE_APP_ID: '12345', SHOPEE_APP_SECRET: 'test-secret' };
 const query = { page: 1, limit: 1, listType: 0 };
@@ -64,6 +76,51 @@ test('um lote com 10 aliases conta como uma única chamada', async () => {
 	assert.equal(control.counters.reserved, 1);
 });
 
+test('um lote de 10 consultas só com itemId não envia shopId e não mistura resultados', async () => {
+	const control = createMemoryCallControl({ budget: 5 });
+	let calls = 0;
+	let sentQuery = '';
+	const fetcher = (async (_url: unknown, init?: RequestInit) => {
+		calls += 1;
+		sentQuery = (JSON.parse(String(init?.body)) as { query: string }).query;
+		const aliases = [...sentQuery.matchAll(/(p\d+): productOfferV2/g)].map((match) => match[1]!);
+		return Response.json({
+			data: Object.fromEntries(
+				aliases.map((alias) => {
+					const index = Number(alias.slice(1));
+					return [
+						alias,
+						{
+							nodes: [
+								{
+									itemId: String(index + 1),
+									shopId: String(index + 101),
+									productName: `Produto ${index + 1}`
+								}
+							],
+							pageInfo: { page: 1, limit: 1, hasNextPage: false }
+						}
+					];
+				})
+			)
+		});
+	}) as typeof fetch;
+	const pages = await getProductOffersBatch(
+		credentials,
+		Array.from({ length: 10 }, (_, index) => ({ ...query, itemId: String(index + 1) })),
+		fetcher,
+		control
+	);
+	assert.equal(pages.length, 10);
+	assert.equal(calls, 1);
+	assert.equal(control.counters.reserved, 1);
+	assert.doesNotMatch(sentQuery, /shopId:/);
+	pages.forEach((page, index) => {
+		assert.equal(page.offers.length, 1);
+		assert.equal(page.offers[0]?.product.itemId, String(index + 1));
+		assert.equal(page.offers[0]?.product.shopId, String(index + 101));
+	});
+});
 test('retentativa usa forRetry e conta como nova chamada', async () => {
 	const control = createMemoryCallControl({ budget: 5 });
 	const { fetcher } = okFetcher();
@@ -161,6 +218,7 @@ test('falha no controle bloqueia a chamada sem autorização', async () => {
 		counters: { reserved: 0, retries: 0 },
 		forRetry: () => failing,
 		reserve: async () => ({ ok: false, reason: 'control_unavailable' }),
+		begin: async () => false,
 		settle: async () => {}
 	};
 	const { fetcher, calls } = okFetcher();
@@ -282,27 +340,23 @@ test('controle D1: reservas atômicas, concorrência, contabilização e estatí
 			.prepare('UPDATE monitor_settings SET hourly_call_budget = 1 WHERE id = 1')
 			.run();
 
-		// Sem cota: todas as reservas passam e apenas registram a chamada.
 		const results = await Promise.all(Array.from({ length: 8 }, () => control.reserve()));
 		const granted = results.filter((result) => result.ok);
-		assert.equal(granted.length, 8);
-		assert.equal(await usedNow(), used + 8);
-		assert.equal(control.counters.reserved, 8);
+		assert.equal(granted.length, 1);
+		assert.equal(await usedNow(), used + 1);
+		assert.equal(control.counters.reserved, 1);
 
 		const first = granted[0];
 		assert.ok(first?.ok);
 		await control.settle(first.id, { outcome: 'rate_limited', httpStatus: 429 });
-		const second = granted[1];
-		assert.ok(second?.ok);
-		await control.settle(second.id, { outcome: 'timeout' });
-
 		const usage = await getApiUsage(db, new Date(base));
 		assert.ok(usage.rateLimitedLast24h >= 1);
-		const stats = await getApiControlStats(db, new Date(base));
-		const mine = stats.bySource.find((item) => item.source === source);
-		assert.equal(mine?.calls, 8);
+		const mine = await db.prepare('SELECT COUNT(*) AS calls FROM shopee_api_calls WHERE source = ?')
+			.bind(source).first<{ calls: number }>();
+		assert.equal(mine?.calls, 1);
 
 		const retry = control.forRetry();
+		await db.prepare('UPDATE monitor_settings SET hourly_call_budget = 2 WHERE id = 1').run();
 		assert.equal((await retry.reserve()).ok, true);
 		assert.equal(control.counters.retries, 1);
 		// Falha do D1 impede a reserva.
@@ -328,6 +382,158 @@ test('controle D1: reservas atômicas, concorrência, contabilização e estatí
 		} finally {
 			await platform.dispose();
 		}
+	}
+});
+
+test('orçamento D1 é global, móvel e impede liquidação por outro controle', async () => {
+	const platform = await createTestPlatformProxy();
+	const db = platform.env.CANDIDATES_DB;
+	try {
+		let now = new Date('2035-01-01T12:00:00.000Z');
+		await db.prepare('UPDATE monitor_settings SET hourly_call_budget = 2 WHERE id = 1').run();
+		const a = createD1CallControl(db, 'a', { now: () => now });
+		const b = createD1CallControl(db, 'b', { now: () => now });
+		const attempts = await Promise.all([a.reserve(), b.reserve(), a.reserve(), b.reserve()]);
+		const accepted = attempts.filter((result) => result.ok);
+		assert.equal(accepted.length, 2);
+		assert.equal(attempts.filter((result) => !result.ok && result.reason === 'budget_exhausted').length, 2);
+		for (const [index, result] of attempts.entries()) {
+			if (result.ok) assert.equal(await (index % 2 === 0 ? a : b).begin(result.id), true);
+		}
+		const index = attempts.findIndex((result) => result.ok);
+		const reservation = attempts[index];
+		assert.ok(reservation?.ok);
+		const owner = index % 2 === 0 ? a : b;
+		const other = index % 2 === 0 ? b : a;
+		await other.settle(reservation.id, { outcome: 'success' });
+		const before = await db.prepare('SELECT outcome FROM shopee_api_calls WHERE id = ?')
+			.bind(reservation.id).first<{ outcome: string }>();
+		assert.equal(before?.outcome, 'pending');
+		await owner.settle(reservation.id, { outcome: 'success' });
+		now = new Date(now.getTime() + 60 * 60 * 1000 - 1);
+		assert.deepEqual(await a.reserve(), { ok: false, reason: 'budget_exhausted' });
+		now = new Date(now.getTime() + 1);
+		assert.equal((await a.forRetry().reserve()).ok, true);
+		assert.equal(a.counters.retries, 1);
+	} finally {
+		await platform.dispose();
+	}
+});
+
+test('reservas não enviadas expiram sem autorizar envio tardio; envio incerto continua contabilizado', async () => {
+	const platform = await createTestPlatformProxy();
+	const db = platform.env.CANDIDATES_DB;
+	try {
+		let now = new Date('2035-01-01T12:00:00.000Z');
+		await db.prepare('UPDATE monitor_settings SET hourly_call_budget = 2 WHERE id = 1').run();
+		const a = createD1CallControl(db, 'manual', { now: () => now });
+		const b = createD1CallControl(db, 'cron', { now: () => now });
+		const [unsent, sending] = await Promise.all([a.reserve(), b.reserve()]);
+		assert.ok(unsent.ok && sending.ok);
+		assert.equal(await a.begin(sending.id), false);
+		assert.equal(await b.begin(sending.id), true);
+		assert.equal(await b.begin(sending.id), false);
+		now = new Date(now.getTime() + 5 * 60 * 1000 + 1);
+		await cleanupCallControl(db, now);
+		assert.equal(await a.begin(unsent.id), false);
+		assert.equal((await getApiUsage(db, now)).callsLastHour, 1);
+		const row = await db.prepare('SELECT outcome, dispatch_state FROM shopee_api_calls WHERE id = ?')
+			.bind(sending.id).first<{ outcome: string; dispatch_state: string }>();
+		assert.deepEqual(row, { outcome: 'abandoned', dispatch_state: 'sending' });
+		const attempts = await Promise.all([a.reserve(), b.reserve()]);
+		assert.equal(attempts.filter((attempt) => attempt.ok).length, 1);
+		now = new Date('2035-01-01T13:00:00.000Z');
+		assert.equal((await a.reserve()).ok, true);
+	} finally {
+		await platform.dispose();
+	}
+});
+
+test('início de envio e limpeza concorrentes nunca liberam uma reserva autorizada', async () => {
+	const platform = await createTestPlatformProxy();
+	const db = platform.env.CANDIDATES_DB;
+	try {
+		let now = new Date('2035-01-01T12:00:00.000Z');
+		const control = createD1CallControl(db, 'race', { now: () => now });
+		const reservation = await control.reserve();
+		assert.ok(reservation.ok);
+		now = new Date(now.getTime() + 5 * 60 * 1000 + 1);
+		const [authorized] = await Promise.all([control.begin(reservation.id), cleanupCallControl(db, now)]);
+		assert.equal(authorized, false);
+		assert.equal(await db.prepare('SELECT id FROM shopee_api_calls WHERE id = ?').bind(reservation.id).first(), null);
+	} finally {
+		await platform.dispose();
+	}
+});
+
+test('corrida entre início autorizado e limpeza mantém a reserva se houve autorização', async () => {
+	const platform = await createTestPlatformProxy();
+	const db = platform.env.CANDIDATES_DB;
+	try {
+		const base = new Date('2035-01-01T12:00:00.000Z');
+		let now = base;
+		const control = createD1CallControl(db, 'race', { now: () => now });
+		const reservation = await control.reserve();
+		assert.ok(reservation.ok);
+		now = new Date(base.getTime() + 5 * 60 * 1000 - 1);
+		const [authorized] = await Promise.all([
+			control.begin(reservation.id),
+			cleanupCallControl(db, new Date(base.getTime() + 5 * 60 * 1000 + 1))
+		]);
+		const row = await db.prepare('SELECT dispatch_state FROM shopee_api_calls WHERE id = ?')
+			.bind(reservation.id).first<{ dispatch_state: string }>();
+		assert.equal(row?.dispatch_state ?? null, authorized ? 'sending' : null);
+	} finally {
+		await platform.dispose();
+	}
+});
+
+test('limite efetivo de 100 é compartilhado mesmo com configuração antiga maior', async () => {
+	const platform = await createTestPlatformProxy();
+	const db = platform.env.CANDIDATES_DB;
+	try {
+		const now = new Date('2035-01-01T12:00:00.000Z');
+		await db.prepare('UPDATE monitor_settings SET hourly_call_budget = 2000 WHERE id = 1').run();
+		const insert = db.prepare(`INSERT INTO shopee_api_calls (source, reserved_at, outcome)
+			VALUES ('historico', ?, 'success')`);
+		await db.batch(Array.from({ length: 98 }, () => insert.bind(now.toISOString())));
+		const manual = createD1CallControl(db, 'manual', { now: () => now });
+		const scheduled = createD1CallControl(db, 'scheduled', { now: () => now });
+		const reservations = await Promise.all([manual.reserve(), scheduled.reserve(), manual.reserve(), scheduled.reserve()]);
+		assert.equal(reservations.filter((reservation) => reservation.ok).length, 2);
+		assert.equal(reservations.filter((reservation) => !reservation.ok && reservation.reason === 'budget_exhausted').length, 2);
+		assert.equal((await getApiUsage(db, now)).callsLastHour, 100);
+	} finally {
+		await platform.dispose();
+	}
+});
+
+test('retry D1 consome nova reserva e não envia HTTP após esgotar o orçamento', async () => {
+	const platform = await createTestPlatformProxy();
+	const db = platform.env.CANDIDATES_DB;
+	try {
+		await db.prepare('UPDATE monitor_settings SET hourly_call_budget = 1 WHERE id = 1').run();
+		const control = createD1CallControl(db, 'retry-test');
+		let calls = 0;
+		const fetcher = (async () => {
+			calls += 1;
+			return new Response('unavailable', { status: 503 });
+		}) as typeof fetch;
+		await assert.rejects(getProductOffers(credentials, query, fetcher, control));
+		await assert.rejects(getProductOffers(credentials, query, fetcher, control.forRetry()),
+			(error) => error instanceof ShopeeApiError && error.code === 'SHOPEE_BUDGET_EXHAUSTED');
+		assert.equal(calls, 1);
+		assert.equal(control.counters.reserved, 1);
+		assert.equal(control.counters.retries, 0);
+		await db.prepare('UPDATE monitor_settings SET hourly_call_budget = 2 WHERE id = 1').run();
+		await assert.rejects(getProductOffers(credentials, query, fetcher, control.forRetry()));
+		assert.equal(calls, 2);
+		assert.equal(control.counters.retries, 1);
+		assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM shopee_api_calls WHERE is_retry = 1").first<{ n: number }>())?.n, 1);
+		await db.prepare('DELETE FROM monitor_settings WHERE id = 1').run();
+		assert.deepEqual(await control.reserve(), { ok: false, reason: 'control_unavailable' });
+	} finally {
+		await platform.dispose();
 	}
 });
 
@@ -409,6 +615,9 @@ function fakeD1(options: { lastRowId: unknown; updateChanges: number }) {
 						}
 						if (sql.startsWith('INSERT INTO shopee_api_calls')) {
 							return { meta: { changes: 1, last_row_id: options.lastRowId } };
+						}
+						if (sql.includes("SET dispatch_state = 'sending'")) {
+							return { meta: { changes: 1 } };
 						}
 						if (sql.startsWith('UPDATE shopee_api_calls')) {
 							return { meta: { changes: options.updateChanges } };

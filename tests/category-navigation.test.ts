@@ -15,31 +15,35 @@ import {
 	isDescendantOf
 } from '../src/lib/category-pages.ts';
 import { toShowcase } from '../src/lib/products.ts';
-import { parseProducts } from '../src/lib/server/sheets.ts';
+import type { Product } from '../src/lib/types.ts';
 
-const HEADER = 'id,nome,categoria,preco,preco_anterior,imagem,url';
-const row = (id: string, name: string, category: string) =>
-	`${id},${name},${category},"R$ 10,00",,https://img.example/a.jpg,https://shope.ee/abc`;
-const showcase = (...rows: string[]) =>
-	toShowcase(parseProducts([HEADER, ...rows].join('\n')).items);
+const row = (id: string, name: string, category: string): Product => ({
+        id,
+        name,
+        category,
+        price: 10,
+        image: 'https://img.example/a.jpg',
+        url: 'https://shope.ee/abc'
+});
+
+const showcase = (...products: Product[]) => toShowcase(products);
 
 // Várias linhas por grupo para que as contagens e o piso de produtos por categoria sejam reais.
 const many = (prefix: string, name: string, category: string, count: number) =>
-	Array.from({ length: count }, (_, index) =>
-		row(`${prefix}${index}`, `${name} ${index}`, category)
-	);
+        Array.from({ length: count }, (_, index) =>
+                row(`${prefix}${index}`, `${name} ${index}`, category)
+        );
 
 const CATALOG = showcase(
-	...many('sf', 'Sandália Rasteira Feminina', 'Sapatos Femininos', 6),
-	...many('sm', 'Tênis Casual Masculino', 'Sapatos Masculinos', 6),
-	...many('bf', 'Bolsa Transversal', 'Bolsas Femininas', 6),
-	...many('bm', 'Pochete Esportiva', 'Bolsas Masculinas', 6),
-	...many('rf', 'Vestido Longo Estampado', 'Roupas Femininas', 6),
-	...many('rm', 'Camiseta Básica Algodão', 'Roupas Masculinas', 6),
-	...many('ib', 'Body Bebê Algodão', 'Moda Infantil', 6),
-	...many('mb', 'Mamadeira Anticólica', 'Mãe e Bebê', 6)
+        ...many('sf', 'Sandália Rasteira Feminina', 'Sapatos Femininos', 6),
+        ...many('sm', 'Tênis Casual Masculino', 'Sapatos Masculinos', 6),
+        ...many('bf', 'Bolsa Transversal', 'Bolsas Femininas', 6),
+        ...many('bm', 'Pochete Esportiva', 'Bolsas Masculinas', 6),
+        ...many('rf', 'Vestido Longo Estampado', 'Roupas Femininas', 6),
+        ...many('rm', 'Camiseta Básica Algodão', 'Roupas Masculinas', 6),
+        ...many('ib', 'Body Bebê Algodão', 'Moda Infantil', 6),
+        ...many('mb', 'Mamadeira Anticólica', 'Mãe e Bebê', 6)
 );
-
 const ids = (items: { id: string }[]) => new Set(items.map((item) => item.id));
 const prefixed = (items: { id: string }[], prefix: string) =>
 	items.filter((item) => item.id.startsWith(prefix));
@@ -143,7 +147,7 @@ test('a listagem dupla não duplica produtos na lista de um departamento', () =>
 	assert.equal(items.length, ids(items).size);
 });
 
-test('roupas por público ganham grupo próprio pelo título, sem sair do público da planilha', () => {
+test('roupas por público ganham grupo próprio pelo título, sem sair do público da origem', () => {
 	const shown = showcase(
 		row('1', 'Vestido Longo Festa', 'Roupas Femininas'),
 		row('2', 'Camiseta Oversized Algodão', 'Roupas Masculinas'),
@@ -189,7 +193,7 @@ test('Casa, Beleza e Saúde são detalhadas pelo título e ficam no departamento
 	assert.deepEqual(path('6'), ['casa']);
 });
 
-test('regras "within" apontam para um grupo dentro da categoria da planilha que restringem', () => {
+test('regras "within" apontam para um grupo dentro da categoria da origem que restringem', () => {
 	for (const rule of RULES.filter((item) => item.within !== undefined)) {
 		const within = rule.within as string;
 		assert.ok(CATEGORY_BY_ID.has(within), `${rule.id}: within inexistente`);

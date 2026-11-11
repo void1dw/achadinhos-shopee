@@ -47,6 +47,36 @@ type Failure = { ok: false; code: ShortLinkFailure; detail?: string };
 
 const invalidRedirect = (detail: string): Failure => ({ ok: false, code: 'invalid_redirect', detail });
 
+const REQUEST_ERROR_NAMES = new Set(['Error', 'TypeError', 'AbortError', 'TimeoutError']);
+const REQUEST_ERROR_CODES = new Set([
+	'ENOTFOUND',
+	'EAI_AGAIN',
+	'ECONNRESET',
+	'ECONNREFUSED',
+	'ECONNABORTED',
+	'ETIMEDOUT',
+	'ENETUNREACH',
+	'EHOSTUNREACH',
+	'UND_ERR_CONNECT_TIMEOUT',
+	'UND_ERR_HEADERS_TIMEOUT',
+	'UND_ERR_SOCKET',
+	'CERT_HAS_EXPIRED',
+	'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+	'DEPTH_ZERO_SELF_SIGNED_CERT',
+	'SELF_SIGNED_CERT_IN_CHAIN'
+]);
+
+function requestFailureDetail(error: unknown): string {
+	const name = error instanceof Error && REQUEST_ERROR_NAMES.has(error.name) ? error.name : 'other';
+	const cause = error instanceof Error ? error.cause : undefined;
+	const code =
+		typeof cause === 'object' && cause !== null && 'code' in cause &&
+		typeof cause.code === 'string' && REQUEST_ERROR_CODES.has(cause.code)
+			? cause.code
+			: 'unknown';
+	return `error:${name};cause:${code}`;
+}
+
 function parseLocation(location: string | null, allowedHosts: string[]): URL | Failure {
 	if (!location) return invalidRedirect('sem_location');
 	if (location.length > MAX_LOCATION_LENGTH) return invalidRedirect('location_longo');
@@ -99,7 +129,8 @@ export async function resolveShortLink(
 			} catch (error) {
 				const timedOut =
 					controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
-				return { ok: false, code: timedOut ? 'timeout' : 'request_failed' };
+				if (timedOut) return { ok: false, code: 'timeout' };
+				return { ok: false, code: 'request_failed', detail: requestFailureDetail(error) };
 			}
 			if (controller.signal.aborted) return { ok: false, code: 'timeout' };
 			void response.body?.cancel().catch(() => undefined);

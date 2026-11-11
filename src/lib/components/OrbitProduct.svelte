@@ -16,7 +16,11 @@
 			initialized = true;
 			return;
 		}
-		if (incoming?.id === displayedProduct?.id) return;
+		if (incoming?.id === displayedProduct?.id) {
+			leaving = false;
+			if (incoming !== displayedProduct) displayedProduct = incoming;
+			return;
+		}
 
 		leaving = true;
 		const timer = setTimeout(() => {

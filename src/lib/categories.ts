@@ -16,10 +16,10 @@
  *    aprovada, cadastre o SEO dela em category-pages.ts.
  *
  * Regras de classificação (resolveCategory):
- *  - Só reconhece nome, alias ou caminho ("Moda feminina > Calças") escritos na planilha, sem
+ *  - Só reconhece nome, alias ou caminho ("Moda feminina > Calças") escritos na origem, sem
  *    acento, caixa ou plural. Nunca adivinha por palavras parecidas e nunca cria categorias.
  *  - Nome que existe em mais de um pai ("Calças") é ambíguo sozinho; use o caminho completo.
- *  - Categoria desconhecida, ambígua ou pendente não entra na vitrine (ver sheets.ts).
+ *  - Categoria desconhecida, ambígua ou pendente não entra na vitrine.
  */
 
 import { normalizeText } from './format';
@@ -36,7 +36,7 @@ export type CategoryNode = {
 	/** 1 = primária, 2 = secundária, 3 = terciária. */
 	level: number;
 	parentId?: string;
-	/** Outros jeitos de a planilha escrever a mesma categoria (pt-BR ou inglês da Shopee). */
+	/** Outros jeitos de a origem escrever a mesma categoria (pt-BR ou inglês da Shopee). */
 	aliases: string[];
 	status: CategoryStatus;
 };
@@ -519,7 +519,7 @@ const DEFINITIONS: CategoryDef[] = [
 
 	// ── Alimentos e bebidas ──────────────────────────────────────────────────────
 	// Aprovada, mas sem página própria (sem SEO em PAGE_SEO) e sem suplementos, que são regulados.
-	// A categoria "Alimentos e Bebidas" da planilha mistura itens não alimentícios; por isso o
+	// A categoria "Alimentos e Bebidas" da origem mistura itens não alimentícios; por isso o
 	// produto só entra aqui quando uma regra de título confirma (ver TITLE_CONFIRMED_PRIMARIES).
 	primary('alimentos', 'Alimentos e bebidas', [
 		'Alimentos',
@@ -609,7 +609,7 @@ export function isInCategory(categoryPath: readonly string[], id: string): boole
 	return categoryPath.some((node) => node === id || ALSO_LISTED_IN[node]?.includes(id) === true);
 }
 
-// ── Resolução de nomes da planilha ─────────────────────────────────────────────
+// ── Resolução de nomes da origem ─────────────────────────────────────────────
 
 /** Minúsculas, sem acento, sem símbolos ("Home & Living" -> "home e living"). */
 function normalize(value: string): string {
@@ -658,7 +658,7 @@ export type CategoryResolution =
 const resolutionCache = new Map<string, CategoryResolution>();
 
 /**
- * Associa o texto de categoria da planilha a um nó da taxonomia, em qualquer nível.
+ * Associa o texto de categoria da origem a um nó da taxonomia, em qualquer nível.
  * Aceita nome, alias ou caminho ("Moda feminina > Calças"). Nunca cria categoria nova.
  */
 export function resolveCategory(raw: string): CategoryResolution {

@@ -1,4 +1,4 @@
 import type { Product } from '../types';
 
-// Reserva local opcional: a planilha publicada é a fonte principal.
+// Reserva local opcional para demonstrações.
 export const products: Product[] = [];

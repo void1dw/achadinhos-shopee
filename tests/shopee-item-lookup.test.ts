@@ -52,11 +52,12 @@ test('exige a sessão administrativa e não consulta Shopee sem autenticação',
 	assert.equal((await response.json()).code, 'ADMIN_AUTH_REQUIRED');
 });
 
-test('valida ambos os IDs como parâmetros numéricos presentes', async () => {
+test('valida itemId obrigatório e shopId, quando informado, como numéricos', async () => {
 	const token = await session();
 	for (const params of [
-		{ itemId: requested.itemId },
+		{},
 		{ shopId: requested.shopId },
+		{ itemId: requested.itemId, shopId: '' },
 		{ itemId: '12x', shopId: requested.shopId },
 		{ itemId: requested.itemId, shopId: ' ' },
 		{ itemId: '0', shopId: requested.shopId },
@@ -133,4 +134,81 @@ test('converte rate limit em 429 e não expõe o corpo bruto da Shopee', async (
 	assert.equal(response.status, 429);
 	assert.equal(body.code, 'SHOPEE_RATE_LIMIT');
 	assert.doesNotMatch(JSON.stringify(body), /private upstream response|test-secret/);
+});
+
+test('consulta somente com itemId omite shopId na query e aceita o shopId retornado', async () => {
+	let query = '';
+	const response = await handleShopeeItemLookup(
+		requestUrl({ itemId: requested.itemId }),
+		await session(),
+		env,
+		async (_input, init) => {
+			query = JSON.parse(String(init?.body)).query;
+			return offersResponse([product(requested.itemId, '555', 'Produto só por item')]);
+		}
+	);
+
+	assert.equal(response.status, 200);
+	assert.match(query, /itemId: 12345678901234567890/);
+	assert.doesNotMatch(query, /shopId:/);
+	assert.deepEqual(await response.json(), {
+		status: 'completed',
+		matchFound: true,
+		itemId: requested.itemId,
+		returnedItemId: requested.itemId,
+		returnedShopId: '555',
+		productName: 'Produto só por item'
+	});
+});
+
+test('sem shopId solicitado, itemId divergente ou shopId ausente não aprovam', async () => {
+	const token = await session();
+	const diverging = await handleShopeeItemLookup(
+		requestUrl({ itemId: requested.itemId }),
+		token,
+		env,
+		async () => offersResponse([product('999', '555', 'Não expor')])
+	);
+	assert.deepEqual(await diverging.json(), {
+		status: 'completed',
+		matchFound: false,
+		itemId: requested.itemId,
+		returnedItemId: '999',
+		returnedShopId: '555'
+	});
+
+	const noShop = await handleShopeeItemLookup(
+		requestUrl({ itemId: requested.itemId }),
+		token,
+		env,
+		async () => offersResponse([{ itemId: requested.itemId, productName: 'Não expor' }])
+	);
+	assert.deepEqual(await noShop.json(), {
+		status: 'completed',
+		matchFound: false,
+		itemId: requested.itemId,
+		returnedItemId: requested.itemId,
+		returnedShopId: null
+	});
+});
+test('sem shopId, seleciona o produto de itemId exato mesmo que não seja o primeiro', async () => {
+	const response = await handleShopeeItemLookup(
+		requestUrl({ itemId: requested.itemId }),
+		await session(),
+		env,
+		async () =>
+			offersResponse([
+				product('999', '111', 'Não expor'),
+				product(requested.itemId, '777', 'Produto correto')
+			])
+	);
+
+	assert.deepEqual(await response.json(), {
+		status: 'completed',
+		matchFound: true,
+		itemId: requested.itemId,
+		returnedItemId: requested.itemId,
+		returnedShopId: '777',
+		productName: 'Produto correto'
+	});
 });

@@ -1,4 +1,5 @@
 import { categoryChain, resolveCategory } from './categories';
+import { classifyByRules } from './category-rules';
 import { normalizeText } from './format';
 import type { Product, ShowcaseProduct } from './types';
 
@@ -27,27 +28,48 @@ export function isAchadinho(product: Product): boolean {
  * não a cada filtro). Produtos sem categoria aprovada não entram na vitrine.
  */
 export function toShowcase(products: Product[]): ShowcaseProduct[] {
-	return products.flatMap((product) => {
-		// Classificado por regra de título: o texto original da planilha não resolve sozinho.
-		const path = product.categoryId
-			? categoryChain(product.categoryId)
-			: (() => {
-					const resolution = resolveCategory(product.category);
-					return resolution.status === 'ok' ? resolution.path : [];
-				})();
-		if (path.length === 0 || !path.every((node) => node.status === 'approved')) return [];
-		const category = path[path.length - 1];
-		const names = path.map((node) => node.name).join(' ');
+        return products.flatMap((product) => {
+                let path = product.categoryId
+                        ? categoryChain(product.categoryId)
+                        : (() => {
+                                        const resolution = resolveCategory(product.category);
+                                        return resolution.status === 'ok' ? resolution.path : [];
+                                })();
 
-		return {
-			...product,
-			categoryKey: category.id,
-			categoryLabel: category.name,
-			categoryPath: path.map((node) => node.id),
-			searchText: normalizeText(`${product.name} ${names}`),
-			discountPercent: discountPercent(product)
-		};
-	});
+                if (path.length === 0 || !path.every((node) => node.status === 'approved')) return [];
+
+                if (!product.categoryId) {
+                        const baseCategory = path[path.length - 1];
+                        const refined = classifyByRules(product.name, {
+                                categoryHint: path[0].id,
+                                categoryId: baseCategory.id,
+                                refine: true
+                        });
+
+                        if (refined.status === 'matched') {
+                                const refinedPath = categoryChain(refined.categoryId);
+                                const preservesOriginalPath =
+                                        refinedPath.length > path.length &&
+                                        path.every((node, index) => refinedPath[index]?.id === node.id) &&
+                                        refinedPath.every((node) => node.status === 'approved');
+
+                                if (preservesOriginalPath) path = refinedPath;
+                        }
+                }
+
+                const category = path[path.length - 1];
+                const names = path.map((node) => node.name).join(' ');
+
+                return {
+                        ...product,
+                        categoryId: category.id,
+                        categoryKey: category.id,
+                        categoryLabel: category.name,
+                        categoryPath: path.map((node) => node.id),
+                        searchText: normalizeText(`${product.name} ${names}`),
+                        discountPercent: discountPercent(product)
+                };
+        });
 }
 
 /** Do mais novo para o mais antigo (datas em formato ISO ordenam como texto). */

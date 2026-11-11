@@ -41,7 +41,7 @@
 		{:else}
 			{#if form && 'added' in form}
 				<p class="rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800" role="status">
-					{form.added} produto(s) adicionado(s) ao catálogo D1. Nada foi escrito no Google Sheets.
+					{form.added} produto(s) adicionado(s) ao catálogo D1.
 				</p>
 				{#if form.failures && form.failures.length > 0}
 					<div class="rounded-xl bg-amber-50 p-3 text-sm text-amber-900" role="alert">

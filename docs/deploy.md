@@ -1,10 +1,8 @@
 # Deploy da integração Shopee
 
-O Worker tem um Cron Trigger (`*/15 * * * *`, em `wrangler.jsonc`) e um handler `scheduled` anexado ao Worker gerado por `scripts/add-scheduled-handler.mjs` (passo de `npm run build`). Cada disparo grava um sinal de vida em `monitor_scheduler_heartbeat`, mas **só consulta a Shopee se o monitor estiver ativo**: ele nasce **pausado** (migration 0004) e continua assim até ser retomado em `/admin/products/monitor`. Cada disparo processa um lote da fila persistente (`product_monitor_state`); o intervalo do cron deve coincidir com `MONITOR_CRON_MINUTES` (teste automatizado).
+O build adiciona um handler agendado e a configuração local prevê um Cron Trigger por minuto para executar tarefas de atualização de preços iniciadas no painel. Nenhum agendamento publicado é alterado sem deploy autorizado.
 
-Após o deploy, para ligar com segurança: retomar a rotina com lote pequeno (ex.: 5), acompanhar 2–3 disparos em `/admin/products/monitor` (último disparo, falhas por motivo, chamadas usadas) e só então aumentar o lote. Os motivos de `invalid_redirect` (campo `detail`) aparecem na lista de falhas.
-
-A publicação na planilha foi removida; aprovados entram no catálogo por `/admin/products/add`. A leitura do CSV (`/admin/products/import`) permanece como ferramenta legada.
+O catálogo público usa D1; a importação e o relatório que consultavam a origem externa foram removidos. Produtos podem ser adicionados em `/admin/products/add`.
 
 ## Secrets do Worker
 
@@ -25,7 +23,7 @@ Conferir a presença (só nomes, nunca valores): `node scripts/check-secrets.mjs
 
 ## Migrations
 
-Ordem obrigatória (o Wrangler aplica em ordem numérica e registra as já aplicadas): `0001_candidates`, `0002_candidate_observations`, `0003_products`, `0004_catalog_audit_monitoring`, `0005_shopee_api_call_control`, `0006_monitor_queue` (fila de monitoramento, sinal de vida, opção de atualizar preços; remove auditorias "incertas" artificiais de links curtos), `0007_audit_batches` (estado de auditoria por produto e lotes persistentes da auditoria incremental: `/admin/products/audit` audita até 1.000 produtos nunca auditados por solicitação, em blocos de 20, retomável; não altera preços nem religa o monitoramento). Todas são cobertas pelos testes em um D1 descartável.
+O Wrangler aplica as migrations em ordem numérica e registra as já aplicadas. Preserve as migrations históricas `0001` a `0010`; `0011_price_updates` cria o estado da rotina e `0012_price_update_results` acrescenta seus resultados. As migrations remotas exigem autorização explícita.
 
 ## Checklist (nesta ordem)
 
@@ -36,16 +34,8 @@ Ordem obrigatória (o Wrangler aplica em ordem numérica e registra as já aplic
 5. Configurar os secrets e conferir com `node scripts/check-secrets.mjs`.
 6. **Antes** de publicar, deixar a regra de rate limiting do login ativa (abaixo).
 7. Publicar: `npm run deploy` (build + `wrangler deploy`).
-8. Entrar em `/admin/login` e abrir `/admin/products/import`: o diagnóstico é um _dry-run_ (não grava). Conferir rejeições e contagens.
-9. Confirmar a importação. A atualização de produtos existentes é opt-in (checkbox) e preserva o vínculo Shopee.
-10. Conferir `/`, `/catalogo`, `/categoria/<slug>`, `/api/produtos`, `/sitemap-paginas.xml` e `/admin/products/monitor` (monitor pausado).
-11. Opcional: `/admin/shopee/test` para validar as credenciais Shopee (1 chamada real).
-
-Enquanto o D1 estiver sem produtos, o site público responde "indisponível" (sem fallback para a planilha), portanto faça os passos 8–9 logo após o deploy.
-
-## Importação do catálogo
-
-`/admin/products/import` lê a planilha no servidor com o mesmo parser da auditoria (validação de preço, imagem, link e categoria; linhas duplicadas e rejeitadas ficam no relatório). O ID, a categoria, os preços, a imagem e o link de afiliado são preservados como estão na planilha. Produtos rejeitados nunca são gravados. Inserções usam `INSERT` com restrições do banco; falhas de lote são reconciliadas consultando o D1.
+8. Conferir `/`, `/catalogo`, `/categoria/<slug>`, `/api/produtos` e `/sitemap-paginas.xml`.
+9. Opcional: `/admin/shopee/test` para validar as credenciais Shopee (1 chamada real).
 
 ## Rate limiting de `POST /admin/login`
 

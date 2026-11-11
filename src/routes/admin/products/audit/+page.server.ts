@@ -1,256 +1,85 @@
 import { env } from 'cloudflare:workers';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import {
-	ADMIN_SESSION_COOKIE,
-	isAdminSessionValid,
-	isSameOrigin
-} from '../../../../lib/server/admin-auth';
-import { linkProductToShopee } from '../../../../lib/server/product-store';
-import { runCatalogAudit } from '../../../../lib/server/shopee/catalog-audit';
-import {
-	getApiUsage,
-	getAudits,
-	getAuditCounts,
-	getMonitorSettings,
-	listAudits
-} from '../../../../lib/server/shopee/monitor-store';
-import { getCoverageStats, listFailingProducts } from '../../../../lib/server/shopee/monitor-queue';
-import {
-	MAX_BATCH_SIZE,
-	cancelBatch,
-	getAuditStats,
-	getOpenBatch,
-	releaseExhausted,
-	resumeBatch,
-	runBatchStep,
-	startOrResumeBatch
-} from '../../../../lib/server/shopee/audit-batch';
-import {
-	AUDIT_STATUSES,
-	AUDIT_STATUS_LABELS,
-	MATCH_LEVEL_LABELS,
-	type AuditStatus
-} from '../../../../lib/server/shopee/product-match';
+import { ADMIN_SESSION_COOKIE, isAdminSessionValid, isSameOrigin } from '../../../../lib/server/admin-auth';
+import { cancelPriceJob, getPriceJob, getPriceResults, resumeAndProcessPriceJob, setPriceJobPaused, startAndProcessPriceJob } from '../../../../lib/server/shopee/price-update';
 
-const responseHeaders = {
-	'cache-control': 'private, no-store',
-	'x-content-type-options': 'nosniff'
-};
-const PAGE_SIZE = 25;
-const MAX_PAGE = 1000;
+const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
 
-async function authenticated(cookies: { get(name: string): string | undefined }): Promise<boolean> {
-	return isAdminSessionValid(cookies.get(ADMIN_SESSION_COOKIE), env);
-}
-
-function parseStatus(value: string | null): AuditStatus | undefined {
-	return AUDIT_STATUSES.find((status) => status === value);
-}
-
-async function guardBatchAction(
-	cookies: { get(name: string): string | undefined },
-	request: Request,
-	setHeaders: (headers: Record<string, string>) => void,
-	needsShopee = false
-) {
-	setHeaders(responseHeaders);
-	if (!(await authenticated(cookies))) return fail(401, { message: 'Sessão administrativa inválida.' });
-	if (!isSameOrigin(request)) return fail(403, { message: 'Origem da requisição inválida.' });
-	if (!env.CANDIDATES_DB) return fail(503, { message: 'O banco D1 não está disponível.' });
-	if (needsShopee && (!env.SHOPEE_APP_ID || !env.SHOPEE_APP_SECRET)) {
-		return fail(503, { message: 'As credenciais da Shopee não estão configuradas.' });
+export const load: PageServerLoad = async ({ cookies, setHeaders, url }) => {
+	setHeaders(headers);
+	if (!(await isAdminSessionValid(cookies.get(ADMIN_SESSION_COOKIE), env))) redirect(303, '/admin/login');
+	if (!env.CANDIDATES_DB) return { state: 'unavailable' as const };
+	try {
+		const job = await getPriceJob(env.CANDIDATES_DB);
+		const requestedPage = Number(url.searchParams.get('page'));
+		const totalResults = job ? job.valid + job.corrected + job.failed : 0;
+		const pages = Math.max(1, Math.ceil(totalResults / 50));
+		const page = Number.isSafeInteger(requestedPage) && requestedPage > 0
+			? Math.min(requestedPage, pages) : 1;
+		return { state: 'ready' as const, job, page, pages,
+			results: job ? await getPriceResults(env.CANDIDATES_DB, job.id, page) : [] };
+	} catch (error) {
+		console.error('Price job read failed:', error);
+		return { state: 'unavailable' as const };
 	}
+};
+
+async function guard(cookies: { get(name: string): string | undefined }, request: Request) {
+	if (!(await isAdminSessionValid(cookies.get(ADMIN_SESSION_COOKIE), env))) return fail(401, { message: 'Sessão inválida.' });
+	if (!isSameOrigin(request)) return fail(403, { message: 'Origem inválida.' });
+	if (!env.CANDIDATES_DB) return fail(503, { message: 'Banco indisponível.' });
 	return null;
 }
 
-function parseCount(value: FormDataEntryValue | null, fallback: number, max: number): number {
-	if (typeof value !== 'string' || !/^\d{1,3}$/.test(value)) return fallback;
-	return Math.min(Number(value), max);
-}
-
-export const load: PageServerLoad = async ({ cookies, request, setHeaders, url }) => {
-	if (request.method === 'GET') setHeaders(responseHeaders);
-	if (!(await authenticated(cookies))) redirect(303, '/admin/login');
-	const db = env.CANDIDATES_DB;
-	if (!db) return { state: 'unavailable' as const };
-
-	const status = parseStatus(url.searchParams.get('status'));
-	const search = (url.searchParams.get('q') ?? '').trim().slice(0, 100);
-	const pageParam = Number(url.searchParams.get('page') ?? '1');
-	const page = Number.isInteger(pageParam) && pageParam >= 1 ? Math.min(pageParam, MAX_PAGE) : 1;
-
-	try {
-		const [counts, rows, settings, usage, coverage, failing, auditStats, openBatch] = await Promise.all([
-			getAuditCounts(db),
-			listAudits(db, { status, search, limit: PAGE_SIZE + 1, offset: (page - 1) * PAGE_SIZE }),
-			getMonitorSettings(db),
-			getApiUsage(db),
-			getCoverageStats(db, new Date()),
-			listFailingProducts(db, 15),
-			getAuditStats(db),
-			getOpenBatch(db)
-		]);
-		return {
-			state: 'ready' as const,
-			counts,
-			coverage,
-			failing,
-			auditStats,
-			openBatch,
-			maxBatchSize: MAX_BATCH_SIZE,
-			filters: { status: status ?? '', q: search, page },
-			hasNextPage: rows.length > PAGE_SIZE,
-			audits: rows.slice(0, PAGE_SIZE),
-			statusLabels: AUDIT_STATUS_LABELS,
-			matchLabels: MATCH_LEVEL_LABELS,
-			statuses: [...AUDIT_STATUSES],
-			shopeeConfigured: Boolean(env.SHOPEE_APP_ID && env.SHOPEE_APP_SECRET),
-			apiCallsLastHour: usage.callsLastHour,
-			batchSize: settings.batchSize
-		};
-	} catch (error) {
-		console.error(
-			'Catalog audit read failed:',
-			error instanceof Error ? error.message : String(error)
-		);
-		return { state: 'db-error' as const };
-	}
-};
-
 export const actions: Actions = {
-	startBatch: async ({ cookies, request, setHeaders }) => {
-		const guard = await guardBatchAction(cookies, request, setHeaders);
-		if (guard) return guard;
-		try {
-			const result = await startOrResumeBatch(env.CANDIDATES_DB!, new Date());
-			if (result.state === 'empty') {
-				return { batchStep: { state: 'empty' as const, batch: null, message: null } };
-			}
-			return { batchStep: { state: result.state, batch: result.batch, message: null } };
-		} catch (error) {
-			console.error('Audit batch start failed:', error instanceof Error ? error.message : String(error));
-			return fail(500, { message: 'Não foi possível iniciar o lote de auditoria.' });
-		}
+        start: async ({ cookies, request, setHeaders }) => {
+                setHeaders(headers);
+                const error = await guard(cookies, request);
+                if (error) return error;
+                const form = await request.formData();
+                const quantity = Number(form.get('quantity'));
+                const interval = Number(form.get('interval'));
+                const intervalUnit = form.get('intervalUnit');
+                if (intervalUnit !== 'seconds' && intervalUnit !== 'minutes') {
+                        return fail(400, { message: 'Unidade de intervalo inválida.' });
+                }
+                try {
+                        await startAndProcessPriceJob(env.CANDIDATES_DB!, env, quantity, interval, {}, intervalUnit);
+                        const job = await getPriceJob(env.CANDIDATES_DB!);
+                        return { message: job?.selected ? 'Processamento solicitado. Acompanhe os resultados abaixo.' : 'Nenhum produto foi selecionado.' };
+                } catch (error) {
+                        if (error instanceof RangeError) return fail(400, { message: error.message });
+                        console.error('Price job start failed:', error);
+                        return fail(500, { message: 'Não foi possível iniciar. Verifique a execução atual e a disponibilidade do banco.' });
+                }
+        },	cancel: async ({ cookies, request, setHeaders }) => {
+	        setHeaders(headers);
+	        const error = await guard(cookies, request);
+	        if (error) return error;
+	        try {
+	                await cancelPriceJob(env.CANDIDATES_DB!);
+	                return { message: 'Execução cancelada. Os resultados já processados foram preservados.' };
+	        } catch (error) {
+	                console.error('Price job cancellation failed:', error);
+	                return fail(409, { message: 'Não foi possível cancelar. Verifique se ainda existe uma execução ativa.' });
+	        }
 	},
-
-	step: async ({ cookies, request, setHeaders }) => {
-		const guard = await guardBatchAction(cookies, request, setHeaders, true);
-		if (guard) return guard;
-		try {
-			const form = await request.formData();
-			if (form.get('resume') === '1') await resumeBatch(env.CANDIDATES_DB!, new Date());
-			const result = await runBatchStep(env.CANDIDATES_DB!, env);
-			return {
-				batchStep: {
-					state: result.state,
-					batch: 'batch' in result ? result.batch : null,
-					message: result.state === 'blocked' ? result.message : null
-				}
-			};
-		} catch (error) {
-			console.error('Audit batch step failed:', error instanceof Error ? error.message : String(error));
-			return fail(500, { message: 'O bloco não pôde ser processado; o lote foi preservado e pode ser retomado.' });
-		}
-	},
-
-	cancelBatch: async ({ cookies, request, setHeaders }) => {
-		const guard = await guardBatchAction(cookies, request, setHeaders);
-		if (guard) return guard;
-		const cancelled = await cancelBatch(env.CANDIDATES_DB!, new Date());
-		return { batchStep: { state: cancelled ? ('cancelled' as const) : ('none' as const), batch: null, message: null } };
-	},
-
-	releaseExhausted: async ({ cookies, request, setHeaders }) => {
-		const guard = await guardBatchAction(cookies, request, setHeaders);
-		if (guard) return guard;
-		const released = await releaseExhausted(env.CANDIDATES_DB!);
-		return { released };
-	},
-
-	run: async ({ cookies, request, setHeaders }) => {
-		setHeaders(responseHeaders);
-		if (!(await authenticated(cookies)))
-			return fail(401, { message: 'Sessão administrativa inválida.' });
-		if (!isSameOrigin(request)) return fail(403, { message: 'Origem da requisição inválida.' });
-		const db = env.CANDIDATES_DB;
-		if (!db) return fail(503, { message: 'O banco D1 não está disponível.' });
-		if (!env.SHOPEE_APP_ID || !env.SHOPEE_APP_SECRET) {
-			return fail(503, { message: 'As credenciais da Shopee não estão configuradas.' });
-		}
-
+	pause: async ({ cookies, request, setHeaders }) => {
+		setHeaders(headers);
+		const error = await guard(cookies, request);
+		if (error) return error;
 		const form = await request.formData();
-		const limit = parseCount(form.get('limit'), 20, 50);
-		const discoveryLimit = parseCount(form.get('discoveryLimit'), 0, 10);
 		try {
-			const outcome = await runCatalogAudit(db, env, {
-				trigger: 'manual',
-				limit,
-				discoveryLimit,
-				force: form.get('force') === 'on'
-			});
-			if (outcome.state === 'busy') {
-				return fail(409, { message: 'Já existe uma verificação em andamento.' });
+			if (form.get('paused') === '1') {
+				await setPriceJobPaused(env.CANDIDATES_DB!, true);
+				return { message: 'Execução pausada.' };
 			}
-			if (outcome.state === 'blocked') return fail(429, { message: outcome.message });
-			if (outcome.state === 'skipped') {
-				return fail(409, {
-					message:
-						'Nenhum produto vencido na fila. Marque "reverificar mesmo em dia" para forçar uma nova leitura; nada foi consultado.'
-				});
-			}
-			return {
-				runSummary: {
-					status: outcome.status,
-					totals: outcome.totals,
-					shortLinks: outcome.shortLinks,
-					priceUpdates: outcome.priceUpdates,
-					errorCode: outcome.errorCode,
-					errorMessage: outcome.errorMessage
-				}
-			};
+			await resumeAndProcessPriceJob(env.CANDIDATES_DB!, env);
+			return { message: 'Execução retomada, respeitando o intervalo e as próximas tentativas.' };
 		} catch (error) {
-			console.error(
-				'Catalog audit run failed:',
-				error instanceof Error ? error.message : String(error)
-			);
-			return fail(500, { message: 'Não foi possível executar a verificação.' });
+			console.error('Price job pause failed:', error);
+			return fail(500, { message: 'Não foi possível alterar o estado da execução.' });
 		}
-	},
-
-	link: async ({ cookies, request, setHeaders }) => {
-		setHeaders(responseHeaders);
-		if (!(await authenticated(cookies)))
-			return fail(401, { message: 'Sessão administrativa inválida.' });
-		if (!isSameOrigin(request)) return fail(403, { message: 'Origem da requisição inválida.' });
-		const db = env.CANDIDATES_DB;
-		if (!db) return fail(503, { message: 'O banco D1 não está disponível.' });
-
-		const form = await request.formData();
-		const productId = form.get('productId');
-		const itemId = form.get('itemId');
-		const shopId = form.get('shopId');
-		if (typeof productId !== 'string' || typeof itemId !== 'string' || typeof shopId !== 'string') {
-			return fail(400, { message: 'Dados do vínculo inválidos.' });
-		}
-
-		// Só aceita um par que a própria auditoria apontou como candidato deste produto.
-		const audit = (await getAudits(db, [productId])).get(productId);
-		const allowed = audit?.detail.candidates?.some(
-			(candidate) => candidate.itemId === itemId && candidate.shopId === shopId
-		);
-		if (!allowed) {
-			return fail(400, { message: 'O par informado não é um candidato desta auditoria.' });
-		}
-		try {
-			const linked = await linkProductToShopee(db, productId, itemId, shopId);
-			if (!linked) return fail(404, { message: 'Produto não encontrado.' });
-		} catch (error) {
-			console.error('Product link failed:', error instanceof Error ? error.message : String(error));
-			return fail(409, {
-				message: 'Não foi possível vincular: o par já está associado a outro produto ou é inválido.'
-			});
-		}
-		return { linked: { productId, itemId, shopId } };
 	}
 };

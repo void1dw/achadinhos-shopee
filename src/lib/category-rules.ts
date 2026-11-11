@@ -1,12 +1,12 @@
 /**
  * Classificação automática por regras de título.
  *
- * Quando a categoria da planilha não resolve (genérica como "Outros", desconhecida, pendente ou
+ * Quando a categoria da origem não resolve (genérica como "Outros", desconhecida, pendente ou
  * ampla demais), o título do produto pode indicar a categoria — mas só com correspondência clara:
  *
  *  - Cada regra tem uma lista `match` (TODOS os padrões precisam casar), `exclude` opcional (se
- *    qualquer padrão casar, a regra não vale) e `hint` opcional (a categoria original da planilha
- *    precisa pertencer àquele departamento primário — é a "evidência" da própria planilha).
+ *    qualquer padrão casar, a regra não vale) e `hint` opcional (a categoria original da origem
+ *    precisa pertencer àquele departamento primário — é a "evidência" da própria origem).
  *  - Ordem de decisão: vale a(s) regra(s) de MAIOR prioridade que casaram. Se todas apontam para a
  *    mesma categoria, classifica (cita a primeira regra listada). Se apontam para categorias
  *    diferentes, é ambíguo e o produto fica para revisão manual. Regras de prioridade menor são
@@ -30,11 +30,11 @@ export type CategoryRule = {
 	priority: number;
 	match: RegExp[];
 	exclude?: RegExp[];
-	/** Só vale se a categoria da planilha pertence a este departamento primário. */
+	/** Só vale se a categoria da origem pertence a este departamento primário. */
 	hint?: string;
-	/** Também detalha produtos que a planilha já classificou em uma categoria mais ampla. */
+	/** Também detalha produtos que a origem já classificou em uma categoria mais ampla. */
 	refines?: boolean;
-	/** Só vale se a categoria da planilha for exatamente esta (ex.: "moda-masculina"). */
+	/** Só vale se a categoria da origem for exatamente esta (ex.: "moda-masculina"). */
 	within?: string;
 };
 
@@ -42,7 +42,7 @@ export const COSMETIC_OR_HOME_WORDS =
 	/\b(sabonete|shampoo|condicionador|hidratante|perfume|aroma\w*|vela|difusor|sabao|detergente|home spray|creme)\b/;
 
 export const RULES: CategoryRule[] = [
-	// ── Alimentos: frases específicas (não dependem da categoria da planilha) ──────────────
+	// ── Alimentos: frases específicas (não dependem da categoria da origem) ──────────────
 	{
 		id: 'alimentos-pasta-de-amendoim',
 		target: 'alimentos-mercearia-pastas-de-untar',
@@ -51,7 +51,7 @@ export const RULES: CategoryRule[] = [
 		exclude: [/\b(corporal|hidratante|capilar|facial|labial|esfoliante)\b/]
 	},
 
-	// ── Alimentos: termos que só valem se a planilha já apontava para Alimentos ───────────
+	// ── Alimentos: termos que só valem se a origem já apontava para Alimentos ───────────
 	{
 		id: 'alimentos-cafe',
 		target: 'alimentos-cafe-chas',
@@ -150,8 +150,8 @@ export const RULES: CategoryRule[] = [
 		exclude: [/\b(fones?|airpods?|notebook|tablet|ipad|relogio|smartwatch)\b/]
 	},
 
-	// ── Detalhamento de departamentos que a planilha classifica só no nível mais amplo ─────
-	// A planilha usa um único rótulo ("Automóveis", "Animais Domésticos"); o título escolhe o grupo.
+	// ── Detalhamento de departamentos que a origem classifica só no nível mais amplo ─────
+	// A origem usa um único rótulo ("Automóveis", "Animais Domésticos"); o título escolhe o grupo.
 	// Sem correspondência clara (ou com grupos concorrentes), o produto fica no departamento.
 	{
 		id: 'auto-motos',
@@ -271,7 +271,7 @@ export const RULES: CategoryRule[] = [
 		match: [/\b(shampoo|condicionador|colonia|banho|toalhas?|escovas?|perfume|higiene|spray)\b/]
 	},
 
-	// ── Moda: a planilha classifica só por público (feminina, masculina, infantil); o título escolhe
+	// ── Moda: a origem classifica só por público (feminina, masculina, infantil); o título escolhe
 	// o tipo de peça. Títulos com peças concorrentes ficam no grupo do público.
 	{
 		id: 'moda-fem-vestidos',
@@ -436,7 +436,7 @@ export const RULES: CategoryRule[] = [
 		match: [/\b(meninos?|masculin[oa]s?)\b/]
 	},
 
-	// ── Casa, Beleza e Saúde: a planilha traz só o departamento; o título escolhe o grupo. ─────
+	// ── Casa, Beleza e Saúde: a origem traz só o departamento; o título escolhe o grupo. ─────
 	{
 		id: 'casa-limpeza',
 		target: 'casa-limpeza',
@@ -549,12 +549,12 @@ export const RULES: CategoryRule[] = [
 ];
 
 /**
- * Categorias primárias amplas demais para confiar só na planilha: o produto precisa que uma regra
+ * Categorias primárias amplas demais para confiar só na origem: o produto precisa que uma regra
  * confirme pelo título. (Dados reais: 4 de 5 itens em "Alimentos e Bebidas" não eram alimentos.)
  */
 export const TITLE_CONFIRMED_PRIMARIES: readonly string[] = ['alimentos'];
 
-/** Categorias da planilha que não dizem nada (só rotulam o motivo no relatório). */
+/** Categorias da origem que não dizem nada (só rotulam o motivo no relatório). */
 const GENERIC_CATEGORIES = new Set([
 	'outros',
 	'outras',
@@ -576,11 +576,11 @@ export type RuleResult =
 	| { status: 'none' };
 
 export type RuleContext = {
-	/** Id do departamento primário da categoria original da planilha, quando ela foi reconhecida. */
+	/** Id do departamento primário da categoria original da origem, quando ela foi reconhecida. */
 	categoryHint?: string;
-	/** A planilha já classificou o produto: só valem as regras `refines`. */
+	/** A origem já classificou o produto: só valem as regras `refines`. */
 	refine?: boolean;
-	/** Id exato da categoria da planilha, para regras `within`. */
+	/** Id exato da categoria da origem, para regras `within`. */
 	categoryId?: string;
 };
 

@@ -20,7 +20,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const items = (category ? categoryProducts(showcase, category) : showcase).sort(byNewest);
 	return json(items, {
 		headers: {
-			'cache-control': 'public, max-age=60, s-maxage=300',
+			'cache-control': 'no-store',
 			'x-robots-tag': 'noindex'
 		}
 	});

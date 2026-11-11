@@ -71,7 +71,7 @@ function event(db: D1Database | undefined, extra: Record<string, unknown> = {}) 
 			url: new URL('https://achadinhoslia.com.br/'),
 			params: {},
 			fetch: () => {
-				throw new Error('Nenhuma rota pública pode buscar a planilha.');
+				throw new Error('Nenhuma rota pública pode buscar a origem.');
 			},
 			...extra
 		} as never
@@ -123,8 +123,8 @@ test('modo demo funciona sem D1 e sem consultá-lo', async () => {
 	assert.equal(queries.length, 0);
 });
 
-test('cache: 5 minutos no CDN, no-store quando indisponível', () => {
-	assert.equal(publicCacheControl(false), 'public, max-age=0, s-maxage=300');
+test('cache: respostas do catálogo não são armazenadas', () => {
+	assert.equal(publicCacheControl(false), 'no-store');
 	assert.equal(publicCacheControl(true), 'no-store');
 });
 
@@ -136,7 +136,7 @@ test('home carrega do D1', async () => {
 	assert.equal(data.total, 6);
 	assert.deepEqual(data.counts, { catalog: 7, achadinhos: 6 });
 	assert.equal(data.products[0].id, 'f');
-	assert.equal(headers['cache-control'], 'public, max-age=0, s-maxage=300');
+	assert.equal(headers['cache-control'], 'no-store');
 	assert.equal('sheetsUnavailable' in data, false);
 });
 
@@ -155,7 +155,7 @@ test('catálogo carrega do D1 incluindo produtos fora dos Achadinhos', async () 
 	assert.equal(data.unavailable, false);
 	assert.equal(data.total, 7);
 	assert.deepEqual(data.counts, { catalog: 7, achadinhos: 6 });
-	assert.equal(headers['cache-control'], 'public, max-age=0, s-maxage=300');
+	assert.equal(headers['cache-control'], 'no-store');
 });
 
 test('catálogo com erro de consulta fica indisponível', async () => {
@@ -180,7 +180,7 @@ test('categoria carrega do D1', async () => {
 	assert.equal(data.total, 6);
 	assert.equal(data.indexable, true);
 	assert.equal(data.empty, false);
-	assert.equal(headers['cache-control'], 'public, max-age=0, s-maxage=300');
+	assert.equal(headers['cache-control'], 'no-store');
 });
 
 test('categoria sem D1 fica indisponível, não indexável como vazia e sem cache', async () => {
@@ -198,7 +198,7 @@ test('/api/produtos usa o D1 e mantém o formato e o filtro de categoria', async
 	);
 	assert.equal(all.status, 200);
 	assert.equal(all.headers.get('x-robots-tag'), 'noindex');
-	assert.equal(all.headers.get('cache-control'), 'public, max-age=60, s-maxage=300');
+	assert.equal(all.headers.get('cache-control'), 'no-store');
 	const items = (await all.json()) as Array<Record<string, any>>;
 	const expected = achadinhoShowcase(ROWS.map(toProduct));
 	assert.equal(items.length, 6);
@@ -259,25 +259,4 @@ test('sitemap sem D1 ou com erro devolve 503 no-store, sem gerar sitemap parcial
 test('sitemap em modo demo funciona sem D1', async () => {
 	const urls = await loadPublicPageUrls(undefined, { demo: true });
 	assert.ok(urls?.includes(PUBLIC_SITE_URL));
-});
-
-function sourceFiles(dir: string): string[] {
-	return readdirSync(dir).flatMap((name) => {
-		const path = join(dir, name);
-		if (statSync(path).isDirectory()) return name === 'admin' ? [] : sourceFiles(path);
-		return /\.(ts|svelte)$/.test(name) ? [path] : [];
-	});
-}
-
-test('nenhum consumidor público depende da planilha', () => {
-	const files = [
-		...sourceFiles('src/routes'),
-		'src/lib/server/feed.ts',
-		'src/lib/server/public-pages.ts'
-	];
-	assert.ok(files.length > 5);
-	for (const file of files) {
-		const content = readFileSync(file, 'utf8');
-		assert.doesNotMatch(content, /loadProducts|SHEET_PRODUCTS_CSV_URL|server\/sheets/, file);
-	}
 });

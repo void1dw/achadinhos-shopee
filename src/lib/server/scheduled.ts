@@ -1,29 +1,15 @@
-import { runScheduledCatalogMonitor } from './shopee/catalog-audit';
-import { recordSchedulerHeartbeat } from './shopee/monitor-queue';
+import { processPriceJob } from './shopee/price-update';
 
-type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
-
-/**
- * Handler do Cron Trigger (anexado ao Worker gerado por `scripts/add-scheduled-handler.mjs`).
- * Nunca lança: a falha é registrada no sinal de vida do agendador e no log.
- */
-export async function handleScheduled(env: Cloudflare.Env, ctx: WaitUntil): Promise<void> {
-	const db = env.CANDIDATES_DB;
-	if (!db) {
-		console.error('Scheduled monitor: binding CANDIDATES_DB ausente.');
+export async function handleScheduled(
+	env: Pick<Cloudflare.Env, 'CANDIDATES_DB' | 'SHOPEE_APP_ID' | 'SHOPEE_APP_SECRET'>,
+	ctx: { waitUntil(promise: Promise<unknown>): void },
+	deps?: Parameters<typeof processPriceJob>[2]
+): Promise<void> {
+	if (!env.CANDIDATES_DB) {
+		console.error('Price update: D1 unavailable.');
 		return;
 	}
-	const work = (async () => {
-		try {
-			if (!env.SHOPEE_APP_ID || !env.SHOPEE_APP_SECRET) {
-				await recordSchedulerHeartbeat(db, 'sem_credenciais', null, new Date());
-				return;
-			}
-			await runScheduledCatalogMonitor(db, env);
-		} catch (error) {
-			console.error('Scheduled monitor failed:', error instanceof Error ? error.message : 'erro');
-		}
-	})();
+	const work = processPriceJob(env.CANDIDATES_DB, env, deps);
 	ctx.waitUntil(work);
 	await work;
 }

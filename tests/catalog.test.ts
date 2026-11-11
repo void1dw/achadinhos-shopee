@@ -27,6 +27,37 @@ function product(
 	};
 }
 
+test('toShowcase refina categoria ampla sem categoryId', () => {
+        const cases = [
+                { name: 'Lâmpada de Farol LED H4 para Carro', category: 'Automóveis', expected: 'automotivo-pecas-iluminacao' },
+                { name: 'Vestido Feminino Longo', category: 'Moda feminina', expected: 'moda-feminina-vestidos' },
+                { name: 'Coleira para Gatos', category: 'Pet', expected: 'pet-shop-gatos' },
+                { name: 'Jogo de Panelas Antiaderente', category: 'Casa', expected: 'casa-cozinha' }
+        ];
+
+        for (const [index, item] of cases.entries()) {
+                const result = toShowcase([{
+                        ...product(String(index), 10, undefined, item.name),
+                        category: item.category
+                }]);
+
+                assert.equal(result.length, 1, item.name);
+                assert.equal(result[0].categoryId, item.expected, item.name);
+                assert.equal(result[0].categoryPath.at(-1), item.expected, item.name);
+        }
+});
+
+test('toShowcase preserva categoryId definido manualmente', () => {
+        const result = toShowcase([{
+                ...product('manual', 10, undefined, 'Vestido Feminino Longo'),
+                category: 'Automóveis',
+                categoryId: 'automotivo'
+        }]);
+
+        assert.equal(result.length, 1);
+        assert.equal(result[0].categoryId, 'automotivo');
+        assert.deepEqual(result[0].categoryPath, ['automotivo']);
+});
 test('Achadinho é desconto de 20% ou mais, sem recalcular a curadoria', () => {
 	assert.equal(ACHADINHO_MIN_DISCOUNT, 20);
 	assert.equal(isAchadinho(product('a', 80, 100)), true);

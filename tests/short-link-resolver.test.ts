@@ -175,7 +175,32 @@ test('classifica timeout e falha de transporte', async () => {
 	const { fetcher } = sequence(new TypeError('network down'));
 	assert.deepEqual(await resolveShortLink('https://s.shopee.com.br/a', { fetcher }), {
 		ok: false,
-		code: 'request_failed'
+		code: 'request_failed',
+		detail: 'error:TypeError;cause:unknown'
+	});
+});
+
+test('diagnóstico de transporte usa somente categorias permitidas e não expõe mensagens', async () => {
+	const error = new TypeError('https://example.com/path?token=secret', {
+		cause: Object.assign(new Error('credential=secret'), { code: 'ECONNRESET' })
+	});
+	const result = await resolveShortLink('https://s.shopee.com.br/a', {
+		fetcher: sequence(error).fetcher
+	});
+	assert.deepEqual(result, {
+		ok: false,
+		code: 'request_failed',
+		detail: 'error:TypeError;cause:ECONNRESET'
+	});
+	const unsafeCause = Object.assign(new Error('secret'), { code: 'secret' });
+	const unsafeError = Object.assign(new Error('secret', { cause: unsafeCause }), { name: 'secret' });
+	const sanitized = await resolveShortLink('https://s.shopee.com.br/a', {
+		fetcher: sequence(unsafeError).fetcher
+	});
+	assert.deepEqual(sanitized, {
+		ok: false,
+		code: 'request_failed',
+		detail: 'error:other;cause:unknown'
 	});
 });
 

@@ -57,12 +57,13 @@ export async function handleShopeeItemLookup(
 
 	const itemId = url.searchParams.get('itemId');
 	const shopId = url.searchParams.get('shopId');
-	if (!isNumericIdentifier(itemId) || !isNumericIdentifier(shopId)) {
+	const shopIdProvided = shopId !== null;
+	if (!isNumericIdentifier(itemId) || (shopIdProvided && !isNumericIdentifier(shopId))) {
 		return json(
 			{
 				status: 'error',
 				code: 'SHOPEE_ITEM_LOOKUP_INVALID_PARAMETERS',
-				error: 'Informe itemId e shopId como identificadores numéricos válidos.'
+				error: 'Informe itemId (e shopId, se houver) como identificadores numéricos válidos.'
 			},
 			{ status: 400, headers: responseHeaders }
 		);
@@ -82,20 +83,31 @@ export async function handleShopeeItemLookup(
 	try {
 		const result = await getProductOffers(
 			env,
-			{ itemId, shopId, page: 1, limit: 1, listType: 0 },
+			{ itemId, ...(shopId !== null ? { shopId } : {}), page: 1, limit: 1, listType: 0 },
 			fetcher,
 			control
 		);
-		const product = result.offers[0]?.product;
+		const products = result.offers.map((offer) => offer.product);
+		const product =
+			products.find(
+				(candidate) =>
+					candidate?.itemId != null &&
+					String(candidate.itemId) === itemId &&
+					(shopId === null ||
+						(candidate.shopId != null && String(candidate.shopId) === shopId))
+			) ?? products[0];
 		const returnedItemId = product?.itemId == null ? null : String(product.itemId);
 		const returnedShopId = product?.shopId == null ? null : String(product.shopId);
-		const matchFound = returnedItemId === itemId && returnedShopId === shopId;
+		const matchFound =
+			returnedItemId === itemId &&
+			returnedShopId !== null &&
+			(!shopIdProvided || returnedShopId === shopId);
 
 		const response: ItemLookupResponse = {
 			status: 'completed',
 			matchFound,
 			itemId,
-			shopId,
+			...(shopId !== null ? { shopId } : {}),
 			...(product
 				? {
 						returnedItemId,

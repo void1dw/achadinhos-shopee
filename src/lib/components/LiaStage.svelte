@@ -8,14 +8,47 @@
 		slots: (ShowcaseProduct | null)[];
 		/** Congela as animações (hero fora da tela). */
 		paused?: boolean;
+		oninteractionchange?: (interacting: boolean) => void;
 	};
-	let { slots, paused = false }: Props = $props();
+	let { slots, paused = false, oninteractionchange }: Props = $props();
 
 	/** Ângulo de cada posição em volta da Lia. */
 	const SLOT_ANGLES = [-90, 0, 90, 180];
+
+	function trackInteraction(element: HTMLElement) {
+		let hovering = false;
+		let focused = false;
+		const update = () => oninteractionchange?.(hovering || focused);
+		const enter = (event: PointerEvent) => {
+			if (event.pointerType === 'touch') return;
+			hovering = true;
+			update();
+		};
+		const leave = (event: PointerEvent) => {
+			if (event.pointerType === 'touch') return;
+			hovering = false;
+			update();
+		};
+		const focusIn = () => { focused = true; update(); };
+		const focusOut = (event: FocusEvent) => {
+			focused = event.relatedTarget instanceof Node && element.contains(event.relatedTarget);
+			update();
+		};
+		element.addEventListener('pointerenter', enter);
+		element.addEventListener('pointerleave', leave);
+		element.addEventListener('focusin', focusIn);
+		element.addEventListener('focusout', focusOut);
+		return () => {
+			element.removeEventListener('pointerenter', enter);
+			element.removeEventListener('pointerleave', leave);
+			element.removeEventListener('focusin', focusIn);
+			element.removeEventListener('focusout', focusOut);
+			oninteractionchange?.(false);
+		};
+	}
 </script>
 
-<div class={['stage', paused && 'paused']}>
+<div class={['stage', paused && 'paused']} {@attach trackInteraction}>
 	<div class="cyber-system" aria-hidden="true">
 		<span class="system-glow"></span>
 		<span class="system-track track-wide"><span class="planet-path"><i></i></span></span>
@@ -213,9 +246,15 @@
 		animation: spin 18s linear infinite;
 		pointer-events: none;
 	}
-	.orbit:has(.upright:hover),
-	.orbit:has(:global(.pop:focus-visible)) {
-		animation-duration: 36s;
+	@media (hover: hover) {
+		.orbit:has(.upright:hover),
+		.orbit:has(.upright:hover) .upright {
+			animation-play-state: paused;
+		}
+	}
+	.orbit:has(:global(.pop:focus-visible)),
+	.orbit:has(:global(.pop:focus-visible)) .upright {
+		animation-play-state: paused;
 	}
 	.dot {
 		position: absolute;
@@ -258,10 +297,6 @@
 		transform: translate(-50%, -50%) rotate(calc(-1 * var(--a)));
 		animation: unspin 18s linear infinite;
 		pointer-events: auto;
-	}
-	.orbit:has(.upright:hover) .upright,
-	.orbit:has(:global(.pop:focus-visible)) .upright {
-		animation-duration: 36s;
 	}
 	@media (min-width: 768px) {
 		.stage {
@@ -390,12 +425,6 @@
 		}
 		.orbit,
 		.upright {
-			animation-duration: 36s;
-		}
-		.orbit:has(.upright:hover),
-		.orbit:has(:global(.pop:focus-visible)),
-		.orbit:has(.upright:hover) .upright,
-		.orbit:has(:global(.pop:focus-visible)) .upright {
 			animation-duration: 36s;
 		}
 	}

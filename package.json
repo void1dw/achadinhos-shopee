@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build && node scripts/add-scheduled-handler.mjs && wrangler types",
-    "preview": "npm run build && wrangler dev",
+    "preview": "npm run build && wrangler dev --test-scheduled",
     "prepare": "svelte-kit sync || echo ''",
     "check": "wrangler types && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "test": "node --import ./scripts/register-ts.mjs --test --test-concurrency=1 \"tests/*.test.ts\"",

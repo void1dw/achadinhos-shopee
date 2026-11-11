@@ -2,47 +2,15 @@ import { normalizeText } from '../../format';
 import type { Product } from '../../types';
 import type { ShopeeProductOfferV2 } from './types';
 
-export type AuditStatus = 'valid' | 'price_changed' | 'unavailable' | 'uncertain' | 'needs_review';
-export type MatchLevel = 'linked' | 'url_id' | 'name_search' | 'none';
-
-export const AUDIT_STATUSES: readonly AuditStatus[] = [
-	'valid',
-	'price_changed',
-	'unavailable',
-	'uncertain',
-	'needs_review'
-];
-
-export const AUDIT_STATUS_LABELS: Record<AuditStatus, string> = {
-	valid: 'Válido',
-	price_changed: 'Preço alterado',
-	unavailable: 'Indisponível ou não localizado',
-	uncertain: 'Correspondência incerta',
-	needs_review: 'Precisa de revisão'
-};
-
-export const MATCH_LEVEL_LABELS: Record<MatchLevel, string> = {
-	linked: 'Vínculo confirmado (itemId/shopId)',
-	url_id: 'IDs extraídos da URL da planilha',
-	name_search: 'Busca por nome (não confirmada)',
-	none: 'Sem correspondência'
-};
+type AuditStatus = 'valid' | 'price_changed' | 'uncertain' | 'needs_review';
+type MatchLevel = 'linked' | 'url_id';
 
 export type ShopeeIds = { itemId: string; shopId: string };
 
-export type NameCandidate = {
-	itemId: string;
-	shopId: string;
-	productName: string | null;
-	priceMin: number | null;
-	priceMax: number | null;
-	similarity: number;
-};
-
-export type AuditDetail = {
+type AuditDetail = {
 	reasons: string[];
+	reasonCode?: 'not_found';
 	priceChangePercent?: number | null;
-	candidates?: NameCandidate[];
 	history?: {
 		observedPrice: number | null;
 		observedAt: string;
@@ -66,9 +34,7 @@ export type AuditResult = {
 };
 
 const SHOPEE_ID = /^[1-9]\d{0,19}$/;
-const NAME_MATCH_THRESHOLD = 0.5;
 const NAME_DIVERGENCE_THRESHOLD = 0.2;
-const MAX_NAME_CANDIDATES = 5;
 
 /**
  * Extrai shopId/itemId de URLs completas de produto (`/product/{shopId}/{itemId}` ou
@@ -156,18 +122,42 @@ export function classifyIdentifiedProduct(
 	nodes: readonly ShopeeProductOfferV2[]
 ): AuditResult {
 	const common = base(product, ids, matchLevel);
-	const node = nodes.find((candidate) => {
+	const matches = nodes.filter((candidate) => {
 		const nodeId = nodeIds(candidate);
 		return nodeId?.itemId === ids.itemId && nodeId.shopId === ids.shopId;
 	});
-	if (!node) {
+	const node = matches[0];
+	if (matches.length > 1) {
 		return {
 			...common,
-			status: 'unavailable',
+			status: 'needs_review',
+			apiPriceMin: null,
+			apiPriceMax: null,
+			apiProductName: null,
+			detail: { reasons: ['A API retornou mais de uma oferta para o mesmo anúncio; confira a correspondência.'] },
+			lastObservedAt: null
+		};
+	}
+	if (!node) {
+		if (nodes.length > 0) {
+			return {
+				...common,
+				status: 'uncertain',
+				apiPriceMin: null,
+				apiPriceMax: null,
+				apiProductName: null,
+				detail: { reasons: ['A API retornou ofertas, mas nenhuma corresponde aos dois identificadores consultados.'] },
+				lastObservedAt: null
+			};
+		}
+		return {
+			...common,
+			status: 'needs_review',
 			apiPriceMin: null,
 			apiPriceMax: null,
 			apiProductName: null,
 			detail: {
+				reasonCode: 'not_found',
 				reasons: [
 					'A consulta de afiliados da Shopee não retornou este itemId/shopId. O anúncio pode estar indisponível ou fora do programa de afiliados.'
 				]
@@ -187,11 +177,19 @@ export function classifyIdentifiedProduct(
 		lastObservedAt: null
 	};
 
-	if (min === null) {
+	if (min === null || (node.priceMin !== null && node.priceMin !== undefined && toNumber(node.priceMin) === null)) {
 		return {
 			...result,
 			status: 'needs_review',
 			detail: { reasons: ['A API não retornou um preço válido para este anúncio.'] }
+		};
+	}
+	if ((node.priceMax !== null && node.priceMax !== undefined && toNumber(node.priceMax) === null) ||
+		(max !== null && max < min)) {
+		return {
+			...result,
+			status: 'needs_review',
+			detail: { reasons: ['A API retornou um intervalo de preço inválido para este anúncio.'] }
 		};
 	}
 	if (apiProductName && nameSimilarity(product.name, apiProductName) < NAME_DIVERGENCE_THRESHOLD) {
@@ -199,7 +197,7 @@ export function classifyIdentifiedProduct(
 			...result,
 			status: 'needs_review',
 			detail: {
-				reasons: ['O nome retornado pela API diverge muito do nome da planilha; confira o vínculo.']
+				reasons: ['O nome retornado pela API diverge muito do nome da origem; confira o vínculo.']
 			}
 		};
 	}
@@ -209,7 +207,7 @@ export function classifyIdentifiedProduct(
 		cents(min) !== cents(product.price) || (max !== null && cents(max) !== cents(sheetMax));
 	if (changed) {
 		reasons.push(
-			`Preço na planilha: ${product.price.toFixed(2)}${
+			`Preço anterior no catálogo: ${product.price.toFixed(2)}${
 				product.priceMax !== undefined ? ` – ${product.priceMax.toFixed(2)}` : ''
 			}; preço atual na API: ${min.toFixed(2)}${max !== null && max !== min ? ` – ${max.toFixed(2)}` : ''}.`
 		);
@@ -227,70 +225,4 @@ export function classifyIdentifiedProduct(
 		status: 'valid',
 		detail: { reasons: ['Preço e identificação conferem com a API.'] }
 	};
-}
-
-/**
- * Produto sem IDs: a busca por nome só gera candidatos a revisão. Nunca confirma identidade,
- * mesmo com nomes idênticos.
- */
-export function classifyNameSearch(
-	product: Product,
-	nodes: readonly ShopeeProductOfferV2[]
-): AuditResult {
-	const candidates: NameCandidate[] = [];
-	for (const node of nodes) {
-		const ids = nodeIds(node);
-		if (!ids || !node.productName) continue;
-		const similarity = nameSimilarity(product.name, node.productName);
-		if (similarity < NAME_MATCH_THRESHOLD) continue;
-		const { min, max } = nodePrices(node);
-		candidates.push({
-			...ids,
-			productName: node.productName,
-			priceMin: min,
-			priceMax: max,
-			similarity: Math.round(similarity * 100) / 100
-		});
-	}
-	candidates.sort((a, b) => b.similarity - a.similarity);
-	const top = candidates.slice(0, MAX_NAME_CANDIDATES);
-	const common = base(product, null, top.length > 0 ? 'name_search' : 'none');
-	const empty = {
-		apiPriceMin: null,
-		apiPriceMax: null,
-		apiProductName: null,
-		lastObservedAt: null
-	};
-	if (top.length === 0) {
-		return {
-			...common,
-			...empty,
-			status: 'needs_review',
-			detail: {
-				reasons: [
-					'O produto não possui itemId/shopId e a busca por nome não retornou resultados semelhantes.'
-				]
-			}
-		};
-	}
-	return {
-		...common,
-		...empty,
-		status: 'uncertain',
-		detail: {
-			reasons: [
-				'Sem itemId/shopId na planilha. Os resultados abaixo são apenas semelhantes pelo nome e exigem confirmação manual.'
-			],
-			candidates: top
-		}
-	};
-}
-
-/** Termo de busca derivado do nome (limite de 100 caracteres da consulta). */
-export function searchKeywordFor(name: string): string {
-	const clean = name.replace(/\s+/g, ' ').trim();
-	if (clean.length <= 100) return clean;
-	const cut = clean.slice(0, 100);
-	const lastSpace = cut.lastIndexOf(' ');
-	return (lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trim();
 }

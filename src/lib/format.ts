@@ -28,7 +28,7 @@ export function normalizeText(value: string): string {
 
 /**
  * Lê um preço escrito de qualquer jeito ("R$ 1.299,90", "1299.9", "29,90", "1.299").
- * Serve tanto para a planilha quanto para os campos de preço mín./máx. do site.
+ * Serve tanto para a origem quanto para os campos de preço mín./máx. do site.
  */
 export function parsePrice(raw: string): number | undefined {
 	let value = raw.replace(/[^\d,.]/g, '');

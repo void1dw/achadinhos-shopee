@@ -34,7 +34,7 @@ test('organizadores de cozinha ficam em Casa > Organização', () => {
 	assert.equal(result.status === 'ok' && result.path[0].id, 'casa');
 });
 
-test('aliases da planilha real caem na categoria correta', () => {
+test('aliases da origem real caem na categoria correta', () => {
 	const expected: Record<string, string> = {
 		'Casa e Construção': 'casa',
 		'Casa, Cozinha e Decoração': 'casa',

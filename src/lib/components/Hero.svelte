@@ -14,7 +14,12 @@
 	let { highlights, onexplore }: Props = $props();
 
 	let inView = $state(true);
-	const spotlight = createSpotlight({ items: () => highlights, paused: () => !inView });
+	let interacting = $state(false);
+	const spotlight = createSpotlight({
+		items: () => highlights,
+		paused: () => !inView,
+		orbitPaused: () => interacting
+	});
 	/** Ofertas clicáveis da primeira dobra: maiores descontos entre os achados mais recentes. */
 	const offers = $derived(
 		[...highlights].sort((a, b) => (b.discountPercent ?? 0) - (a.discountPercent ?? 0)).slice(0, 6)
@@ -59,7 +64,7 @@
 		</div>
 
 		<div class="max-md:hidden">
-			<LiaStage slots={spotlight.slots} paused={!inView} />
+			<LiaStage slots={spotlight.slots} paused={!inView} oninteractionchange={(value) => (interacting = value)} />
 		</div>
 	</div>
 </section>

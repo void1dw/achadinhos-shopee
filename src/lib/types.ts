@@ -3,15 +3,15 @@ export type Product = {
 	name: string;
 	/** Preço atual; em intervalos ("R$ 27,97 - R$ 56,90") é o menor valor. */
 	price: number;
-	/** Maior valor do intervalo de preço atual, quando a planilha traz uma faixa. */
+	/** Maior valor do intervalo de preço atual, quando a origem traz uma faixa. */
 	priceMax?: number;
 	/** Preço original; em intervalos é o menor valor. Opcional. */
 	previousPrice?: number;
 	/** Maior valor do intervalo de preço original, quando houver. */
 	previousPriceMax?: number;
-	/** Categoria como veio da planilha (a classificação fica em ShowcaseProduct). */
+	/** Categoria como veio da origem (a classificação fica em ShowcaseProduct). */
 	category: string;
-	/** Categoria definida por regra de título (id na taxonomia); ausente = pela planilha. */
+	/** Categoria definida por regra de título (id na taxonomia); ausente = pela origem. */
 	categoryId?: string;
 	/** Regra que justificou `categoryId`, para auditoria. */
 	autoRule?: string;

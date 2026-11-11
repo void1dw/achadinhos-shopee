@@ -1,5 +1,4 @@
 import type { Product } from '../types';
-
 export type ProductShopeeLink = { itemId: string; shopId: string };
 
 export type ProductRow = {
@@ -175,7 +174,7 @@ export async function insertMissingProducts(
 	return { inserted, ignored, failed };
 }
 
-/** True se algum campo editorial difere; ignora o vínculo Shopee, que nunca vem da planilha. */
+/** True se algum campo editorial difere; ignora o vínculo Shopee, que nunca vem da origem. */
 export function productsDiffer(a: Product, b: Product): boolean {
 	const x = editableValues(a);
 	const y = editableValues(b);
@@ -264,34 +263,6 @@ export async function unlinkProductFromShopee(db: D1Database, id: string): Promi
 			WHERE id = ?`
 		)
 		.bind(id)
-		.run();
-	return result.meta.changes > 0;
-}
-
-/**
- * Aplica o preço observado pela API da Shopee em um produto já vinculado. O preço anterior só é
- * mantido como "de" quando houve queda; qualquer alta ou igualdade o limpa. Retorna se algo mudou.
- */
-export async function applyObservedPrice(
-	db: D1Database,
-	id: string,
-	priceMin: number,
-	priceMax: number | null
-): Promise<boolean> {
-	if (!Number.isFinite(priceMin) || priceMin <= 0) return false;
-	const max =
-		priceMax !== null && Number.isFinite(priceMax) && priceMax > priceMin ? priceMax : null;
-	const result = await db
-		.prepare(
-			`UPDATE products SET
-				previous_price = CASE WHEN ? < price THEN price ELSE NULL END,
-				previous_price_max = CASE WHEN ? < price THEN price_max ELSE NULL END,
-				price = ?, price_max = ?,
-				updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-			WHERE id = ? AND item_id IS NOT NULL
-				AND (ROUND(price * 100) != ROUND(? * 100) OR COALESCE(ROUND(price_max * 100), -1) != COALESCE(ROUND(? * 100), -1))`
-		)
-		.bind(priceMin, priceMin, priceMin, max, id, priceMin, max)
 		.run();
 	return result.meta.changes > 0;
 }

@@ -59,7 +59,7 @@
 	const filters = new Filters();
 	let favoriteIds = $state<string[]>([]);
 	let recentIds = $state<string[]>([]);
-	// Com a lista completa, favoritos de produtos que saíram da planilha deixam de contar; antes, valem todos os salvos.
+	// Com a lista completa, favoritos de produtos que saíram da origem deixam de contar; antes, valem todos os salvos.
 	const validFavoriteIds = $derived.by(() => {
 		if (!ready) return favoriteIds;
 		const known = new Set(products.map((product) => product.id));
@@ -137,7 +137,7 @@
 	}
 
 	function toggleFavorite(id: string) {
-		// Parte dos IDs salvos pode estar ausente da lista atual (planilha ou desconto mínimo): preserva todos.
+		// Parte dos IDs salvos pode estar ausente da lista atual (origem ou desconto mínimo): preserva todos.
 		favoriteIds = favoriteIds.includes(id)
 			? favoriteIds.filter((favoriteId) => favoriteId !== id)
 			: [id, ...favoriteIds];

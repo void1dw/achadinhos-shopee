@@ -12,9 +12,9 @@ export type AchadinhoFeed = {
 };
 
 /**
- * Catálogo público: o D1 (tabela products) é a única fonte. Sem fallback para a planilha e
+ * Catálogo público: o D1 (tabela products) é a única fonte. Sem fallback para a origem e
  * sem cache em memória, para que alterações administrativas apareçam já na próxima leitura
- * (o cache de 5 minutos fica no HTTP/CDN).
+ * As respostas públicas não são armazenadas em cache HTTP/CDN.
  */
 export async function loadFeed(
 	db: D1Database | null | undefined,
@@ -31,8 +31,8 @@ export async function loadFeed(
 }
 
 /** Cabeçalho de cache das páginas públicas: sem cache quando o catálogo está indisponível. */
-export function publicCacheControl(unavailable: boolean): string {
-	return unavailable ? 'no-store' : 'public, max-age=0, s-maxage=300';
+export function publicCacheControl(_unavailable: boolean): string {
+	return 'no-store';
 }
 
 /** Achadinhos já classificados para a vitrine. */

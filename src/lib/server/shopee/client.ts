@@ -75,7 +75,7 @@ function settlementFor(error: ShopeeApiError): CallSettlement {
 	if (error.code === 'SHOPEE_REQUEST_FAILED') {
 		return { outcome: 'transport_error', errorCode: error.code };
 	}
-	if (error.code === 'SHOPEE_INVALID_RESPONSE') {
+	if (['SHOPEE_INVALID_RESPONSE', 'SHOPEE_INVALID_PRODUCT', 'SHOPEE_INVALID_PRODUCT_FIELDS'].includes(error.code)) {
 		return { outcome: 'invalid_response', errorCode: error.code };
 	}
 	return { outcome: 'graphql_error', errorCode: error.code };
@@ -482,7 +482,8 @@ async function requestGraphQL(
 	credentials: ShopeeCredentials,
 	query: string,
 	fetcher: typeof fetch = fetch,
-	control?: ShopeeCallControl
+	control?: ShopeeCallControl,
+	validate?: (payload: Record<string, unknown>) => CallSettlement | void
 ): Promise<Record<string, unknown>> {
 	const appId = credentials.SHOPEE_APP_ID;
 	const secret = credentials.SHOPEE_APP_SECRET;
@@ -523,6 +524,13 @@ async function requestGraphQL(
 					);
 		}
 		reservationId = reservation.id;
+		if (!(await control.begin(reservationId))) {
+			throw new ShopeeApiError(
+				'budget',
+				'SHOPEE_CALL_CONTROL_UNAVAILABLE',
+				'O controle de consumo da Shopee não autorizou o envio.'
+			);
+		}
 	}
 	const settle = (settlement: CallSettlement) => control?.settle(reservationId, settlement);
 
@@ -610,13 +618,15 @@ async function requestGraphQL(
 	}
 
 	let parsed: Record<string, unknown>;
+	let settlement: CallSettlement;
 	try {
 		parsed = parseGraphQLBody(responseBody);
+		settlement = validate?.(parsed) ?? { outcome: 'success' };
 	} catch (error) {
 		// Exceção inesperada no processamento também liquida a reserva, sem vazar detalhes.
 		return fail(error instanceof ShopeeApiError ? error : invalidResponse());
 	}
-	await settle({ outcome: 'success' });
+	await settle(settlement);
 	return parsed;
 }
 
@@ -657,7 +667,11 @@ export async function getProductOfferTest(
 	fetcher: typeof fetch = fetch,
 	control?: ShopeeCallControl
 ): Promise<ShopeeProductOfferV2[]> {
-	return parseOffers(await requestGraphQL(credentials, PRODUCT_OFFER_QUERY, fetcher, control));
+	let products: ShopeeProductOfferV2[] = [];
+	await requestGraphQL(credentials, PRODUCT_OFFER_QUERY, fetcher, control, (payload) => {
+		products = parseOffers(payload);
+	});
+	return products;
 }
 
 function toOfferPage(page: ProductOfferPage): ShopeeProductOfferPage {
@@ -676,13 +690,15 @@ export async function getProductOffers(
 	fetcher: typeof fetch = fetch,
 	control?: ShopeeCallControl
 ): Promise<ShopeeProductOfferPage> {
-	const payload = await requestGraphQL(
+	let page: ShopeeProductOfferPage | undefined;
+	await requestGraphQL(
 		credentials,
 		`query { ${buildProductOfferField(query, 'offers')} }`,
 		fetcher,
-		control
+		control,
+		(payload) => { page = toOfferPage(parseAliasedProductOffer(payload, 'offers')); }
 	);
-	return toOfferPage(parseAliasedProductOffer(payload, 'offers'));
+	return page!;
 }
 
 export const MAX_OFFER_BATCH_QUERIES = 10;
@@ -694,6 +710,20 @@ export async function getProductOffersBatch(
 	fetcher: typeof fetch = fetch,
 	control?: ShopeeCallControl
 ): Promise<ShopeeProductOfferPage[]> {
+	const results = await getProductOffersBatchSettled(credentials, queries, fetcher, control);
+	return results.map((result) => {
+		if (!result.ok) throw result.error;
+		return result.page;
+	});
+}
+
+/** Valida cada alias separadamente sem descartar páginas válidas do mesmo lote. */
+export async function getProductOffersBatchSettled(
+	credentials: ShopeeCredentials,
+	queries: ShopeeProductOfferQuery[],
+	fetcher: typeof fetch = fetch,
+	control?: ShopeeCallControl
+): Promise<Array<{ ok: true; page: ShopeeProductOfferPage } | { ok: false; error: ShopeeApiError }>> {
 	if (queries.length === 0) return [];
 	if (queries.length > MAX_OFFER_BATCH_QUERIES) {
 		throw new ShopeeApiError(
@@ -703,13 +733,26 @@ export async function getProductOffersBatch(
 		);
 	}
 	const body = queries.map((query, index) => buildProductOfferField(query, `p${index}`));
-	const payload = await requestGraphQL(
+	let results: Array<{ ok: true; page: ShopeeProductOfferPage } | { ok: false; error: ShopeeApiError }> = [];
+	await requestGraphQL(
 		credentials,
 		`query { ${body.join('\n')} }`,
 		fetcher,
-		control
+		control,
+		(payload) => {
+			results = queries.map((_, index) => {
+				try {
+					return { ok: true, page: toOfferPage(parseAliasedProductOffer(payload, `p${index}`)) };
+				} catch (error) {
+					if (!(error instanceof ShopeeApiError)) throw error;
+					return { ok: false, error };
+				}
+			});
+			const invalid = results.find((result) => !result.ok);
+			if (invalid && !invalid.ok) return settlementFor(invalid.error);
+		}
 	);
-	return queries.map((_, index) => toOfferPage(parseAliasedProductOffer(payload, `p${index}`)));
+	return results;
 }
 
 function parseAliasedProductOffer(
