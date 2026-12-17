@@ -58,11 +58,11 @@ test('toShowcase preserva categoryId definido manualmente', () => {
         assert.equal(result[0].categoryId, 'automotivo');
         assert.deepEqual(result[0].categoryPath, ['automotivo']);
 });
-test('Achadinho é desconto de 20% ou mais, sem recalcular a curadoria', () => {
-	assert.equal(ACHADINHO_MIN_DISCOUNT, 20);
-	assert.equal(isAchadinho(product('a', 80, 100)), true);
+test('Achadinho é desconto de 30% ou mais, sem recalcular a curadoria', () => {
+	assert.equal(ACHADINHO_MIN_DISCOUNT, 30);
+	assert.equal(isAchadinho(product('a', 70, 100)), true);
 	assert.equal(isAchadinho(product('b', 90, 100)), false);
-	assert.equal(isAchadinho(product('c', 80.5, 100)), false);
+	assert.equal(isAchadinho(product('c', 71, 100)), false);
 	assert.equal(isAchadinho(product('d', 50)), false);
 	assert.equal(isAchadinho(product('e', 120, 100)), false);
 });
