@@ -45,3 +45,5 @@ src/
     categories.ts        cadastro de categorias
     format.ts            moeda, preço e texto sem acento
 ```
+
+<!-- deploy -->
