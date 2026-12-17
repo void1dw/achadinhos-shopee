@@ -16,9 +16,9 @@ export function discountPercent(product: Product): number | null {
 }
 
 /** Desconto mínimo (em %) que define um Achadinho; o restante da base é só Catálogo. */
-export const ACHADINHO_MIN_DISCOUNT = 20;
+export const ACHADINHO_MIN_DISCOUNT = 30;
 
-/** Achadinho = desconto de 20% ou mais, medido pelo mesmo cálculo exibido nos cards. */
+/** Achadinho = desconto de 30% ou mais, medido pelo mesmo cálculo exibido nos cards. */
 export function isAchadinho(product: Product): boolean {
 	return (discountPercent(product) ?? 0) >= ACHADINHO_MIN_DISCOUNT;
 }
